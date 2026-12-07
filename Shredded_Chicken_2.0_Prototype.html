@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shredded Chicken: Steampunk Rebellion</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0d0d11;
+            color: #fff;
+            font-family: 'Georgia', serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+        h1 {
+            margin: 5px 0;
+            color: #ffcc00;
+            text-shadow: 3px 3px #000;
+            letter-spacing: 2px;
+            font-size: 2.5rem;
+        }
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 15px 35px rgba(0,0,0,0.8);
+            border: 4px solid #b87333; /* Copper/Steampunk theme border */
+            border-radius: 12px;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-overlay {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            right: 15px;
+            display: flex;
+            justify-content: space-between;
+            font-size: 18px;
+            font-weight: bold;
+            pointer-events: none;
+            text-shadow: 2px 2px 4px #000;
+            font-family: monospace;
+        }
+        .ui-box {
+            background: rgba(0,0,0,0.5);
+            padding: 5px 12px;
+            border-radius: 6px;
+            border: 1px solid #b87333;
+        }
+        .controls-hint {
+            margin-top: 12px;
+            font-size: 14px;
+            color: #ccc;
+            text-align: center;
+            max-width: 850px;
+            background: rgba(255,255,255,0.05);
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #333;
+        }
+        .highlight { color: #ffcc00; font-weight: bold; }
+        #audioPrompt {
+            position: absolute;
+            background: rgba(0,0,0,0.9);
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 10;
+            cursor: pointer;
+        }
+        #audioPrompt p {
+            font-size: 24px;
+            color: #ffcc00;
+            animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+            0% { opacity: 0.6; }
+            50% { opacity: 1; }
+            100% { opacity: 0.6; }
+        }
+    </style>
+</head>
+<body>
+
+    <h1>SHREDDED CHICKEN</h1>
+    <div id="gameContainer">
+        <div id="audioPrompt" onclick="startAudioAndGame()">
+            <p>⚔️ CLICK TO START CHICKEN REBELLION ⚔️</p>
+            <span style="color: #aaa; font-size:14px;">(Enables dynamic, moody medieval carnival audio)</span>
+        </div>
+        <div id="ui-overlay">
+            <div class="ui-box" id="healthDisplay">HEALTH: 100%</div>
+            <div class="ui-box" id="objectiveDisplay">CHICKS FREE: 0 / 3</div>
+            <div class="ui-box" id="lootDisplay">CORN COBS: 🌽 0</div>
+        </div>
+        <canvas id="gameCanvas" width="900" height="500"></canvas>
+    </div>
+    
+    <div class="controls-hint">
+        <span class="highlight">A / D</span> or <span class="highlight">Left / Right Arrows</span>: Move | 
+        <span class="highlight">W / Space / Up Arrow</span>: Jump / Climb up / Swim Up<br>
+        <span class="highlight">S / Down Arrow</span>: Swim Down / Climb Down | 
+        <span class="highlight">F</span>: Kick (Melee) | 
+        <span class="highlight">E</span>: Feather Blaster | 
+        <span class="highlight">Climbing</span>: Push against a climbable wall/ladder and hold <span class="highlight">Up Arrow / W</span>
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// --- GAME CONFIG ---
+const GRAVITY = 0.45;
+const WORLD_WIDTH = 4500; // Much longer sprawling level
+const WORLD_HEIGHT = 500;
+
+let game = {
+    active: false,
+    loot: 0,
+    chicksSaved: 0,
+    totalChicks: 3,
+    escaped: false,
+    message: "",
+    messageColor: "#ffcc00",
+    timeOfDay: 0, // 0 to 1 cycle. 0 = Day, 0.5 = Night, 1 = Day
+    audioStarted: false
+};
+
+// --- WEBAUDIO SYNTHESIZER (Medieval Carnival Theme) ---
+let audioCtx = null;
+function initAudio() {
+    if(game.audioStarted) return;
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    
+    // Simple synth sequencer loop
+    let tempo = 130; 
+    let beatDuration = 60 / tempo;
+    
+    // G-minor gloomy/cheery folk melody
+    let melody = [67, 69, 70, 74, 72, 70, 69, 67, 69, 70, 72, 69, 70, 67, 66, 67];
+    let bass = [39, 43, 46, 43, 38, 41, 45, 41, 35, 38, 41, 38, 36, 40, 43, 40];
+    let step = 0;
+
+    function playNote(midi, time, duration, type = 'sawtooth', vol = 0.05) {
+        if (!midi) return;
+        let osc = audioCtx.createOscillator();
+        let gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = Math.pow(2, (midi - 69) / 12) * 440;
+        
+        gain.gain.setValueAtTime(vol, time);
+        gain.gain.exponentialRampToValueAtTime(0.00001, time + duration);
+        
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(time);
+        osc.stop(time + duration);
+    }
+
+    function sequence() {
+        let startTime = audioCtx.currentTime;
+        setInterval(() => {
+            let noteTime = audioCtx.currentTime;
+            // Melody (Carnival Lead)
+            if(step % 2 === 0) {
+                playNote(melody[(step / 2) % melody.length], noteTime, beatDuration * 1.5, 'triangle', 0.08);
+            }
+            // Bass line (Gloomy backing)
+            if(step % 4 === 0) {
+                playNote(bass[(step / 4) % bass.length], noteTime, beatDuration * 3, 'sawtooth', 0.04);
+            }
+            // Carnival "Percussion" click
+            if(step % 2 === 1) {
+                playNote(80, noteTime, 0.02, 'sine', 0.01);
+            }
+            step++;
+        }, beatDuration * 500);
+    }
+    
+    sequence();
+    game.audioStarted = true;
+}
+
+function startAudioAndGame() {
+    document.getElementById('audioPrompt').style.display = 'none';
+    initAudio();
+    game.active = true;
+}
+
+// --- PLAYER ---
+let player = {
+    x: 100,
+    y: 300,
+    width: 45,
+    height: 60,
+    vx: 0,
+    vy: 0,
+    speed: 5.5,
+    jumpForce: 11.5,
+    health: 100,
+    facing: 'right',
+    isGrounded: false,
+    isClimbing: false,
+    isSwimming: false,
+    isAttacking: false,
+    attackTimer: 0,
+    attackType: 'none',
+    legCycle: 0
+};
+
+// --- ENVIRONMENT OBJECTS ---
+const platforms = [
+    { x: 0, y: 450, width: 900, height: 50, type: 'ground' },
+    { x: 1050, y: 450, width: 1200, height: 50, type: 'ground' }, // First pit
+    { x: 2400, y: 450, width: 2100, height: 50, type: 'ground' }, // Second pit
+    
+    // Obstacles, walls and high areas
+    { x: 400, y: 350, width: 160, height: 20, type: 'platform' },
+    { x: 650, y: 260, width: 150, height: 20, type: 'platform' },
+    
+    // A giant wall to climb over
+    { x: 1300, y: 200, width: 60, height: 250, type: 'climb_wall' },
+    { x: 1360, y: 200, width: 200, height: 20, type: 'platform' },
+    
+    { x: 1700, y: 320, width: 200, height: 20, type: 'platform' },
+    { x: 2000, y: 230, width: 180, height: 20, type: 'platform' },
+    
+    // Another giant steampunk pipeline structure (Wall)
+    { x: 2650, y: 150, width: 80, height: 300, type: 'climb_wall' },
+    { x: 2730, y: 150, width: 300, height: 20, type: 'platform' },
+    
+    { x: 3300, y: 330, width: 250, height: 20, type: 'platform' },
+    { x: 3700, y: 240, width: 300, height: 20, type: 'platform' },
+];
+
+// Water zones
+const waterZones = [
+    { x: 900, y: 380, width: 150, height: 120 },
+    { x: 2250, y: 380, width: 150, height: 120 }
+];
+
+// Historical Whimsical Statues (Ancient Harmony)
+const statues = [
+    { x: 300, y: 350, desc: "Man & Chicken Sharing Bread" },
+    { x: 1800, y: 220, desc: "Ancient Golden Egg Coronation" },
+    { x: 3500, y: 230, desc: "The Treaty of the Coop" }
+];
+
+// Ground Decorations (Foliage)
+let foliage = [];
+for (let i = 0; i < WORLD_WIDTH; i += 70) {
+    // Avoid dropping foliage directly over pit gaps
+    if((i > 880 && i < 1060) || (i > 2220 && i < 2410)) continue;
+    foliage.push({
+        x: i + Math.random() * 20,
+        type: Math.random() > 0.5 ? 'bush' : 'flowers',
+        size: 15 + Math.random() * 15,
+        color: ['#448833', '#dd99ff', '#ff5588', '#eebb44'][Math.floor(Math.random() * 4)]
+    });
+}
+
+// Background dynamic clouds
+let clouds = [
+    { x: 100, y: 60, s: 1.2, w: 90 },
+    { x: 500, y: 100, s: 0.8, w: 120 },
+    { x: 1100, y: 40, s: 1.5, w: 150 },
+    { x: 1800, y: 80, s: 0.9, w: 100 },
+    { x: 2600, y: 120, s: 1.1, w: 130 },
+    { x: 3400, y: 50, s: 0.7, w: 110 }
+];
+
+// Items: Corn Cobbs Currency (some in tough spots) & Captive Chicks
+let items = [
+    // Standard Corn Cobbs
+    { x: 200, y: 415, type: 'corn', collected: false },
+    { x: 450, y: 310, type: 'corn', collected: false },
+    { x: 720, y: 220, type: 'corn', collected: false },
+    // Hard to reach Corn Cobbs
+    { x: 1320, y: 130, type: 'corn', collected: false }, // High atop wall
+    { x: 970, y: 460, type: 'corn', collected: false },  // Dangerously deep in first water pit
+    { x: 2100, y: 170, type: 'corn', collected: false }, 
+    { x: 2690, y: 80, type: 'corn', collected: false },  // Atop steampunk factory pipe
+    { x: 3400, y: 290, type: 'corn', collected: false },
+    { x: 3850, y: 180, type: 'corn', collected: false },
+
+    // The Real Chicks to save
+    { x: 800, y: 400, type: 'chick', collected: false, name: "Pip" },
+    { x: 2150, y: 180, type: 'chick', collected: false, name: "Nugget" },
+    { x: 3900, y: 390, type: 'chick', collected: false, name: "Peep" },
+
+    // Level Exit Portal
+    { x: 4350, y: 350, width: 80, height: 100, type: 'exit' }
+];
+
+// Steampunk Humans with Weapons
+let enemies = [
+    { x: 500, y: 395, width: 40, height: 55, minX: 350, maxX: 700, speed: 2, health: 40, weapon: 'Steam Blaster', facing: 'left' },
+    { x: 1500, y: 395, width: 40, height: 55, minX: 1380, maxX: 1750, speed: 2.5, health: 50, weapon: 'Clockwork Rifle', facing: 'left' },
+    { x: 2900, y: 395, width: 40, height: 55, minX: 2750, maxX: 3100, speed: 2, health: 60, weapon: 'Tesla Harpoon', facing: 'right' },
+    { x: 3500, y: 395, width: 40, height: 55, minX: 3300, maxX: 3680, speed: 3, health: 50, weapon: 'Steam Blaster', facing: 'left' }
+];
+
+let projectiles = [];
+let camera = { x: 0, y: 0 };
+let keys = {};
+
+// INPUT TRACKING
+window.addEventListener('keydown', e => { keys[e.code] = true; });
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+function checkRectCollision(r1, r2) {
+    return r1.x < r2.x + r2.width && r1.x + r1.width > r2.x &&
+           r1.y < r2.y + r2.height && r1.y + r1.height > r2.y;
+}
+
+// --- ENGINE UPDATE ---
+function update() {
+    if (!game.active) return;
+
+    // Time cycle progression (Day -> Night -> Day)
+    game.timeOfDay += 0.0004;
+    if (game.timeOfDay > 1) game.timeOfDay = 0;
+
+    // Progress background elements
+    clouds.forEach(c => {
+        c.x -= c.s * 0.3;
+        if(c.x < -150) c.x = WORLD_WIDTH + 50;
+    });
+
+    // Environmental Detections
+    player.isSwimming = false;
+    for (let w of waterZones) {
+        if (checkRectCollision(player, w)) player.isSwimming = true;
+    }
+
+    // CLIMBING LOGIC (Press against wall + Up or jump into it + Up)
+    let againstClimbable = false;
+    for (let p of platforms) {
+        if (p.type === 'climb_wall') {
+            // Check broad proximity check left or right
+            let proxBox = { x: player.x - 6, y: player.y, width: player.width + 12, height: player.height };
+            if (checkRectCollision(proxBox, p)) {
+                againstClimbable = true;
+            }
+        }
+    }
+
+    if (againstClimbable && (keys['KeyW'] || keys['ArrowUp'])) {
+        player.isClimbing = true;
+    }
+    if (!againstClimbable) {
+        player.isClimbing = false;
+    }
+
+    // Horizontal movement physics
+    if (keys['KeyA'] || keys['ArrowLeft']) {
+        player.vx = player.isSwimming ? -2.5 : -player.speed;
+        player.facing = 'left';
+        if (player.isGrounded) player.legCycle += 0.2;
+    } else if (keys['KeyD'] || keys['ArrowRight']) {
+        player.vx = player.isSwimming ? 2.5 : player.speed;
+        player.facing = 'right';
+        if (player.isGrounded) player.legCycle += 0.2;
+    } else {
+        player.vx = 0;
+    }
+
+    // Vertical mechanics
+    if (player.isClimbing) {
+        player.vy = 0;
+        if (keys['KeyW'] || keys['ArrowUp']) player.vy = -3.5;
+        if (keys['KeyS'] || keys['ArrowDown']) player.vy = 3.5;
+        // Allow jumping off wall
+        if (keys['Space']) {
+            player.vy = -player.jumpForce * 0.8;
+            player.vx = player.facing === 'right' ? -5 : 5;
+            player.isClimbing = false;
+        }
+    } else if (player.isSwimming) {
+        if (keys['KeyW'] || keys['ArrowUp'] || keys['Space']) player.vy = -4.5;
+        else if (keys['KeyS'] || keys['ArrowDown']) player.vy = 4.5;
+        else player.vy = 0.8; // Buoyant sink
+    } else {
+        // Normal Gravity Setup
+        player.vy += GRAVITY;
+        if ((keys['Space'] || keys['KeyW'] || keys['ArrowUp']) && player.isGrounded) {
+            player.vy = -player.jumpForce;
+            player.isGrounded = false;
+        }
+    }
+
+    player.x += player.vx;
+    player.y += player.vy;
+
+    // Bounds boundaries
+    if (player.x < 0) player.x = 0;
+    if (player.x > WORLD_WIDTH - player.width) player.x = WORLD_WIDTH - player.width;
+
+    // Bottomless death pits rescue resetting
+    if (player.y > WORLD_HEIGHT) {
+        playerDamage(35);
+        player.x = Math.max(100, player.x - 250);
+        player.y = 150;
+        player.vy = 0;
+    }
+
+    // Platform Collisions processing
+    player.isGrounded = false;
+    if (!player.isClimbing) {
+        for (let plat of platforms) {
+            if (player.x + player.width > plat.x && player.x < plat.x + plat.width) {
+                if (player.y + player.height >= plat.y && player.y + player.height - player.vy <= plat.y + 12) {
+                    player.y = plat.y - player.height;
+                    player.vy = 0;
+                    player.isGrounded = true;
+                }
+            }
+        }
+    }
+
+    // Combat Loop Execution
+    if (player.isAttacking) {
+        player.attackTimer--;
+        if (player.attackTimer <= 0) player.isAttacking = false;
+    } else {
+        // Kick Strike (F Key)
+        if (keys['KeyF']) {
+            player.isAttacking = true;
+            player.attackTimer = 14;
+            player.attackType = 'punch'; // Visual representation triggers kick graphics
+            
+            let kickHitbox = {
+                x: player.facing === 'right' ? player.x + player.width : player.x - 35,
+                y: player.y + 20,
+                width: 35,
+                height: 35
+            };
+            enemies.forEach(enemy => {
+                if (checkRectCollision(kickHitbox, enemy)) {
+                    enemy.health -= 20;
+                    enemy.x += player.facing === 'right' ? 30 : -30; // Stronger Knockback kick
+                }
+            });
+        }
+        // Burst Feather Shot (E Key)
+        else if (keys['KeyE']) {
+            player.isAttacking = true;
+            player.attackTimer = 18;
+            player.attackType = 'shoot';
+            projectiles.push({
+                x: player.facing === 'right' ? player.x + player.width : player.x,
+                y: player.y + player.height / 2,
+                vx: player.facing === 'right' ? 12 : -12,
+                width: 15,
+                height: 5,
+                fromPlayer: true
+            });
+        }
+    }
+
+    // Manage projectiles
+    projectiles.forEach((proj, pIdx) => {
+        proj.x += proj.vx;
+        if(proj.fromPlayer) {
+            enemies.forEach(enemy => {
+                if (checkRectCollision(proj, enemy)) {
+                    enemy.health -= 12;
+                    projectiles.splice(pIdx, 1);
+                }
+            });
+        } else {
+            if (checkRectCollision(proj, player)) {
+                playerDamage(8);
+                projectiles.splice(pIdx, 1);
+            }
+        }
+        if (proj.x < 0 || proj.x > WORLD_WIDTH) projectiles.splice(pIdx, 1);
+    });
+
+    // Steampunk Enemy Routine (Patrolling and Ranged Shooting)
+    enemies = enemies.filter(e => e.health > 0);
+    enemies.forEach(enemy => {
+        enemy.x += enemy.speed;
+        if (enemy.x <= enemy.minX || enemy.x >= enemy.maxX) {
+            enemy.speed *= -1;
+            enemy.facing = enemy.speed > 0 ? 'right' : 'left';
+        }
+
+        // Steampunk weapon combat distance logic trigger
+        if (Math.abs(player.x - enemy.x) < 320 && Math.random() < 0.015) {
+            projectiles.push({
+                x: enemy.facing === 'right' ? enemy.x + enemy.width : enemy.x,
+                y: enemy.y + 20,
+                vx: enemy.facing === 'right' ? 7 : -7,
+                width: 10,
+                height: 4,
+                fromPlayer: false
+            });
+        }
+
+        if (checkRectCollision(player, enemy)) {
+            playerDamage(0.4);
+        }
+    });
+
+    // Collectibles logic
+    items.forEach(item => {
+        if (item.collected) return;
+        
+        // Match box definitions for standard items
+        let itemBox = { x: item.x, y: item.y, width: 25, height: 25 };
+        if(item.type === 'exit') itemBox = item;
+
+        if (checkRectCollision(player, itemBox)) {
+            if (item.type === 'corn') {
+                item.collected = true;
+                game.loot += 1;
+            } else if (item.type === 'chick') {
+                item.collected = true;
+                game.chicksSaved += 1;
+            } else if (item.type === 'exit' && game.chicksSaved >= game.totalChicks) {
+                game.escaped = true;
+                endGame(true);
+            }
+        }
+    });
+
+    // Dynamic UI Strings Updates
+    document.getElementById('healthDisplay').innerText = `HEALTH: ${Math.max(0, Math.floor(player.health))}%`;
+    document.getElementById('lootDisplay').innerText = `🌽 CORN COBS: ${game.loot}`;
+    document.getElementById('objectiveDisplay').innerText = `CHICKS RESCUED: ${game.chicksSaved} / ${game.totalChicks}`;
+    
+    if(game.chicksSaved >= game.totalChicks) {
+        document.getElementById('objectiveDisplay').innerText += " 🌟 GO TO ESCAPE PORTAL!";
+    }
+
+    // Camera follow track setup
+    camera.x = player.x - canvas.width / 2;
+    if (camera.x < 0) camera.x = 0;
+    if (camera.x > WORLD_WIDTH - canvas.width) camera.x = WORLD_WIDTH - canvas.width;
+}
+
+function playerDamage(amount) {
+    player.health -= amount;
+    if (player.health <= 0) endGame(false);
+}
+
+function endGame(victory) {
+    game.active = false;
+    if (victory) {
+        game.message = "REVOLUTION SUCCESSFUL! The Coop is Liberated!";
+        game.messageColor = "#4CAF50";
+    } else {
+        game.message = "PLUCKED! Steampunk Empire Restored.";
+        game.messageColor = "#f44336";
+    }
+}
+
+// --- RENDERING ROUTINES ---
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // --- SKY MORPHING SYSTEM (Interpolating day to night colors) ---
+    let skyGrd = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    if (game.timeOfDay < 0.5) { // Day transitioning into Night
+        let p = game.timeOfDay * 2;
+        ctx.fillStyle = blendColors("#68b0d8", "#111126", p);
+    } else { // Night transitioning into Day
+        let p = (game.timeOfDay - 0.5) * 2;
+        ctx.fillStyle = blendColors("#111126", "#68b0d8", p);
+    }
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.translate(-camera.x, -camera.y);
+
+    // Render background sky details (Celestials & Clouds)
+    ctx.fillStyle = "rgba(255, 255, 240, " + (1 - game.timeOfDay) + ")"; // Moon / Sun fading
+    ctx.beginPath();
+    ctx.arc(400, 70, 30, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    clouds.forEach(c => {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.w * 0.3, 0, Math.PI * 2);
+        ctx.arc(c.x + c.w * 0.2, c.y - c.w * 0.1, c.w * 0.3, 0, Math.PI * 2);
+        ctx.arc(c.x + c.w * 0.4, c.y, c.w * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+    });
+
+    // Render Whimsical Statues
+    statues.forEach(st => {
+        ctx.fillStyle = '#7f8c8d'; // Weathered stone look
+        ctx.fillRect(st.x, st.y, 40, 70);
+        ctx.fillStyle = '#95a5a6';
+        ctx.beginPath();
+        ctx.arc(st.x + 20, st.y - 15, 20, 0, Math.PI*2);
+        ctx.fill();
+        // Golden accents
+        ctx.fillStyle = '#d35400';
+        ctx.fillRect(st.x + 10, st.y + 20, 20, 10);
+        // Label text overlay
+        ctx.fillStyle = '#fff';
+        ctx.font = 'italic 11px Georgia';
+        ctx.fillText(st.desc, st.x - 30, st.y - 45);
+    });
+
+    // Render Foliage ground decoration
+    foliage.forEach(f => {
+        ctx.fillStyle = f.color;
+        if(f.type === 'bush') {
+            ctx.beginPath();
+            ctx.arc(f.x, 450, f.size, 0, Math.PI, true);
+            ctx.fill();
+        } else { // Flowers
+            ctx.fillRect(f.x, 450 - f.size, 4, f.size);
+            ctx.beginPath();
+            ctx.arc(f.x + 2, 450 - f.size, 6, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    });
+
+    // Render Water zones
+    ctx.fillStyle = 'rgba(44, 110, 185, 0.55)';
+    waterZones.forEach(w => ctx.fillRect(w.x, w.y, w.width, w.height));
+
+    // Render Platforms and Walls
+    platforms.forEach(plat => {
+        if(plat.type === 'climb_wall') {
+            // Steampunk Riveted Pipe Wall
+            ctx.fillStyle = '#4a2c11';
+            ctx.fillRect(plat.x, plat.y, plat.width, plat.height);
+            ctx.fillStyle = '#361e0a';
+            // Horizontal pipe segments lines
+            for(let py = plat.y; py < plat.y + plat.height; py += 25) {
+                ctx.fillRect(plat.x, py, plat.width, 4);
+            }
+        } else {
+            // Base Terrain structures
+            ctx.fillStyle = '#2c3138';
+            ctx.fillRect(plat.x, plat.y, plat.width, plat.height);
+            // Industrial Grassy top layer trim
+            ctx.fillStyle = '#839e5c';
+            ctx.fillRect(plat.x, plat.y, plat.width, 7);
+        }
+    });
+
+    // Render Items Loop
+    items.forEach(item => {
+        if (item.collected) return;
+        
+        if (item.type === 'corn') {
+            // High Currency Corn Cobbs Art
+            ctx.fillStyle = '#e67e22'; // Husk
+            ctx.fillRect(item.x, item.y + 10, 14, 15);
+            ctx.fillStyle = '#f1c40f'; // Golden kernels
+            ctx.beginPath();
+            ctx.ellipse(item.x + 7, item.y + 8, 8, 14, 0, 0, Math.PI * 2);
+            ctx.fill();
+        } else if (item.type === 'chick') {
+            // Real cute chicks to rescue
+            ctx.fillStyle = '#ffeaa7';
+            ctx.beginPath();
+            ctx.arc(item.x + 10, item.y + 15, 10, 0, Math.PI * 2); // Body
+            ctx.arc(item.x + 16, item.y + 6, 6, 0, Math.PI * 2); // Head
+            ctx.fill();
+            ctx.fillStyle = '#ff7675'; // Beak
+            ctx.fillRect(item.x + 21, item.y + 4, 4, 3);
+            
+            // Name tag string
+            ctx.fillStyle = '#ffcc00';
+            ctx.font = 'bold 11px monospace';
+            ctx.fillText(`HELP ${item.name}!`, item.x - 10, item.y - 12);
+        } else if (item.type === 'exit') {
+            // Active Portal Door
+            ctx.fillStyle = game.chicksSaved >= game.totalChicks ? '#2ecc71' : '#c0392b';
+            ctx.fillRect(item.x, item.y, item.width, item.height);
+            ctx.fillStyle = '#fff';
+            ctx.font = '12px monospace';
+            ctx.fillText("ESCAPE PIPELINE", item.x - 10, item.y - 10);
+        }
+    });
+
+    // Render Projectiles
+    projectiles.forEach(p => {
+        ctx.fillStyle = p.fromPlayer ? '#ffffff' : '#e67e22';
+        ctx.fillRect(p.x, p.y, p.width, p.height);
+    });
+
+    // Render Steampunk Enemy Units
+    enemies.forEach(e => {
+        ctx.fillStyle = '#795548'; // Heavy coats
+        ctx.fillRect(e.x, e.y, e.width, e.height);
+        
+        // Copper Brass helmet top mask
+        ctx.fillStyle = '#d4af37';
+        ctx.fillRect(e.x + (e.facing === 'left' ? 0 : 20), e.y, 20, 20);
+        
+        // Glowing goggles
+        ctx.fillStyle = '#00ffff';
+        let eyeX = e.facing === 'left' ? e.x + 4 : e.x + 28;
+        ctx.fillRect(eyeX, e.y + 6, 6, 6);
+
+        // Steampunk weapon extension rendering
+        ctx.fillStyle = '#555';
+        let wepX = e.facing === 'left' ? e.x - 15 : e.x + e.width;
+        ctx.fillRect(wepX, e.y + 22, 18, 6); // Rifle barrel
+    });
+
+    // --- DRAW BUFF SHREDDED CHICKEN ---
+    ctx.save();
+    // Muscle body chest base frame
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(player.x, player.y + 15, player.width, player.height - 22);
+    
+    // Ripped dynamic abdominal definitions lines
+    ctx.strokeStyle = '#b2bec3';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(player.x + 15, player.y + 24);
+    ctx.lineTo(player.x + player.width - 15, player.y + 24);
+    ctx.moveTo(player.x + player.width / 2, player.y + 18);
+    ctx.lineTo(player.x + player.width / 2, player.y + 45);
+    ctx.stroke();
+
+    // Chicken Head & Comb details
+    ctx.fillStyle = '#f5f6fa';
+    ctx.fillRect(player.x + 8, player.y, player.width - 16, 16);
+    
+    // Fierce Eyes looking forward
+    ctx.fillStyle = '#c23616';
+    let pEyeX = player.facing === 'right' ? player.x + player.width - 14 : player.x + 8;
+    ctx.fillRect(pEyeX, player.y + 4, 5, 5);
+
+    // Bright Beak
+    ctx.fillStyle = '#f1c40f';
+    let pBeakX = player.facing === 'right' ? player.x + player.width - 4 : player.x - 6;
+    ctx.fillRect(pBeakX, player.y + 6, 10, 6);
+
+    // Magnificent Red Mohawk Comb punk haircut
+    ctx.fillStyle = '#d63031';
+    ctx.fillRect(player.x + 12, player.y - 12, player.width - 24, 12);
+
+    // Animated Leg Struts
+    ctx.fillStyle = '#e67e22';
+    let legOffset = Math.sin(player.legCycle) * 8;
+    if(!player.isGrounded) legOffset = 4; // Air pose jump
+    ctx.fillRect(player.x + 10, player.y + player.height - 8, 6, 8 + legOffset);
+    ctx.fillRect(player.x + player.width - 16, player.y + player.height - 8, 6, 8 - legOffset);
+
+    // Combat Attack Dynamic Limb Render Overlay
+    if (player.isAttacking) {
+        if(player.attackType === 'punch') {
+            // Render High Punching Kick thrust action!
+            ctx.fillStyle = '#ffeaa7';
+            let legX = player.facing === 'right' ? player.x + player.width : player.x - 22;
+            ctx.fillRect(legX, player.y + player.height - 25, 22, 10); // Dynamic kicking foot extension
+        } else {
+            // Shoot weapon pose frame overlay
+            ctx.fillStyle = '#7f8c8d';
+            let armX = player.facing === 'right' ? player.x + player.width - 5 : player.x - 15;
+            ctx.fillRect(armX, player.y + 20, 20, 8);
+        }
+    }
+    ctx.restore();
+
+    ctx.restore();
+
+    // Termination Game Over overlays screens
+    if (!game.active && game.message !== "") {
+        ctx.fillStyle = 'rgba(15, 15, 23, 0.85)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = game.messageColor;
+        ctx.font = 'bold 32px Georgia';
+        ctx.textAlign = 'center';
+        ctx.fillText(game.message, canvas.width / 2, canvas.height / 2 - 20);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '18px monospace';
+        ctx.fillText(`Final Loot Collected: 🌽 ${game.loot} Corn Cobbs`, canvas.width / 2, canvas.height / 2 + 25);
+        ctx.fillText("Reload Browser Window Page to Re-play Rebellion!", canvas.width / 2, canvas.height / 2 + 65);
+    }
+}
+
+// Color blender tool utility helper for the sky transitions cycle
+function blendColors(c1, c2, p) {
+    let f = parseInt(c1.slice(1), 16),
+        t = parseInt(c2.slice(1), 16),
+        R1 = f >> 16, G1 = f >> 8 & 0x00FF, B1 = f & 0x0000FF,
+        R2 = t >> 16, G2 = t >> 8 & 0x00FF, B2 = t & 0x0000FF;
+    return "#" + (0x1000000 + Math.round((R2 - R1) * p + R1) * 0x10000 + Math.round((G2 - G1) * p + G1) * 0x100 + Math.round((B2 - B1) * p + B1)).toString(16).slice(1);
+}
+
+// Global Framing Loop Executor
+function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+loop();
+</script>
+
+</body>
+</html>
